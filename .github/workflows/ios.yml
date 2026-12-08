@@ -1,0 +1,165 @@
+name: iOS build
+
+# Native Swift build: xcodebuild archive -> export IPA -> upload to TestFlight.
+# Triggered manually only (workflow_dispatch).
+#
+# Signing & upload reuse the verified approach from the shared workflow
+# lynliu1982-oss/ios-build-public/.github/workflows/build-ios.yml@main
+# (keychain import, profile install, ExportOptions.plist, altool upload).
+# That shared workflow is Flutter-only (flutter build ipa), so this native
+# project needs its own standalone workflow instead of calling it.
+#
+# Required secrets in this repo (Settings > Secrets and variables > Actions):
+#   ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY (.p8 contents),
+#   SIGNING_CERT_P12 (base64 .p12), SIGNING_CERT_PASSWORD,
+#   PROVISIONING_PROFILE (base64 .mobileprovision)
+#
+# Project conventions (do not change here):
+#   Project/scheme/target: ObjectMeasure / ObjectMeasure.xcodeproj
+#   Bundle ID: com.lennywang1331.objectmeasure
+#   Team ID: Z7Q6D9UZ85, iPhone only, marketing version 1.0.0
+#   Build number comes from the project (CURRENT_PROJECT_VERSION = 1);
+#   this workflow never overrides it.
+#   Manual signing, profile name: Object Measure Distribution
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    # Xcode version selection: same verified approach as the shared workflow —
+    # macos-latest, which tracks the current stable Xcode. No xcode-select pin.
+    # The "Show Xcode version" step below prints the exact version used so
+    # every run is traceable; if a future Xcode breaks the build, pin with
+    # `sudo xcode-select -s /Applications/Xcode_<ver>.app` in that step.
+    runs-on: macos-latest
+    steps:
+      - name: Checkout app code
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: |
+          set -euo pipefail
+          xcode-select -p
+          xcodebuild -version
+          swift --version
+
+      - name: Install signing certificate
+        env:
+          P12_BASE64: ${{ secrets.SIGNING_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH=$RUNNER_TEMP/build.keychain-db
+          security create-keychain -p "$P12_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$P12_PASSWORD" "$KEYCHAIN_PATH"
+          echo "$P12_BASE64" | base64 --decode > $RUNNER_TEMP/cert.p12
+          security import $RUNNER_TEMP/cert.p12 -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+
+      - name: Install provisioning profile
+        env:
+          PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          echo "$PROFILE_BASE64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/profile.mobileprovision"
+          ls -l "$HOME/Library/MobileDevice/Provisioning Profiles/"
+
+      - name: Write ExportOptions.plist
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>teamID</key>
+            <string>Z7Q6D9UZ85</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.lennywang1331.objectmeasure</key>
+              <string>Object Measure Distribution</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+          plutil -lint "$RUNNER_TEMP/ExportOptions.plist"
+
+      - name: Install App Store Connect API key
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          # xcodebuild / Xcode convention: ~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s' "$ASC_PRIVATE_KEY" > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
+          # Plain <KEY_ID>.p8 copy in the same dir (same key, alternate name).
+          printf '%s' "$ASC_PRIVATE_KEY" > ~/.appstoreconnect/private_keys/${ASC_KEY_ID}.p8
+          # xcrun altool looks the key up as ~/private_keys/AuthKey_<KEY_ID>.p8
+          # (this is the location the shared workflow uses); keep both copies.
+          mkdir -p ~/private_keys
+          printf '%s' "$ASC_PRIVATE_KEY" > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
+          ls -l ~/.appstoreconnect/private_keys/ ~/private_keys/
+
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          # Logic tests (ObjectMeasureTests) run on any available iPhone simulator.
+          SIMULATOR_ID=$(xcrun simctl list devices available | grep -m1 "iPhone" | grep -oE "[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}" || true)
+          if [ -z "$SIMULATOR_ID" ]; then
+            echo "::error::no available iPhone simulator found"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          echo "Using simulator $SIMULATOR_ID"
+          xcodebuild test \
+            -project ObjectMeasure.xcodeproj \
+            -scheme ObjectMeasure \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -only-testing:ObjectMeasureTests
+
+      - name: Archive
+        run: |
+          set -euo pipefail
+          xcodebuild -project ObjectMeasure.xcodeproj \
+            -scheme ObjectMeasure \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/ObjectMeasure.xcarchive" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM=Z7Q6D9UZ85 \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER="Object Measure Distribution" \
+            archive
+
+      - name: Export IPA
+        run: |
+          set -euo pipefail
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/ObjectMeasure.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+          ls -lh "$RUNNER_TEMP/export/"
+
+      - name: Upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          IPA=$(ls "$RUNNER_TEMP/export"/*.ipa | head -n 1)
+          echo "Uploading $IPA"
+          if ! xcrun altool --upload-app -f "$IPA" --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" -t ios 2>&1 | tee "$RUNNER_TEMP/altool.log"; then
+            echo "::error::altool upload failed — see log above"
+            tail -n 50 "$RUNNER_TEMP/altool.log"
+            exit 1
+          fi
+          echo "Upload finished"
