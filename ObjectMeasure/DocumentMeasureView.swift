@@ -382,7 +382,7 @@ private final class DocumentCoordinator: NSObject, ARSessionDelegate {
         if let observation = documentRequest.results?.first {
             let corners = toScreen(observation)
             if isValidDocumentQuad(corners: corners, viewSize: viewSize) {
-                return corners
+                return normalizeDocumentCorners(corners)
             }
         }
 
@@ -396,7 +396,7 @@ private final class DocumentCoordinator: NSObject, ARSessionDelegate {
         let candidates = (rectangleRequest.results ?? [])
             .map { toScreen($0) }
             .filter { isValidDocumentQuad(corners: $0, viewSize: viewSize) }
-        return candidates.max { documentQuadArea($0) < documentQuadArea($1) }
+        return candidates.max { documentQuadArea($0) < documentQuadArea($1) }.map(normalizeDocumentCorners)
     }
 
     /// 框内网格深度点拟合纸面平面，四角视线投到平面上量长宽。
@@ -448,7 +448,7 @@ private final class DocumentCoordinator: NSObject, ARSessionDelegate {
             -camera.transform.columns.2.x, -camera.transform.columns.2.y, -camera.transform.columns.2.z)
         guard abs(simd_dot(normal, forward)) > 0.35 else { return nil }
 
-        let plane = planeTransform(position: centroid, normal: normal)
+        let plane = documentPlaneTransform(position: centroid, normal: normal)
         var worldCorners: [ArPoint] = []
         for corner in corners {
             guard let world = camera.unprojectPoint(

@@ -706,3 +706,39 @@ func documentDimensions(worldCorners: [ArPoint]) -> (width: Float, height: Float
     else { return nil }
     return ((top + bottom) / 2, (left + right) / 2)
 }
+
+/// 把 Vision 返回的四角（顺序绕圈但起点随图像朝向转）转正成屏幕
+/// 左上、右上、右下、左下。起点取 x+y 最小的角，再按屏幕坐标
+/// （y 向下）顺时针排。长宽标签、扫描图朝向都靠这个顺序。
+func normalizeDocumentCorners(_ corners: [CGPoint]) -> [CGPoint] {
+    guard corners.count == 4 else { return corners }
+    let start = corners.indices.min { corners[$0].x + corners[$0].y < corners[$1].x + corners[$1].y } ?? 0
+    var rotated = (0..<4).map { corners[(start + $0) % 4] }
+    var signed: CGFloat = 0
+    for i in 0..<4 {
+        let a = rotated[i], b = rotated[(i + 1) % 4]
+        signed += a.x * b.y - b.x * a.y
+    }
+    if signed < 0 {
+        rotated = [rotated[0], rotated[3], rotated[2], rotated[1]]
+    }
+    return rotated
+}
+
+/// 文档纸面平面变换：ARCamera.unprojectPoint(ontoPlane:) 认的平面
+/// 法线是变换的 Y 轴（同 ARPlaneAnchor），不是 Z 轴。构建 2 误用
+/// planeTransform（法线在 Z 轴，量角器圆盘用的），等于把纸面转
+/// 90° 投影，A4 量成 29.2×41.0（整体放大约 1.39 倍）。这里法线
+/// 放 Y 列，X/Z 两列张成纸面。
+func documentPlaneTransform(position: ArPoint, normal: ArPoint) -> simd_float4x4 {
+    let n = normal.normalized
+    let helper: ArPoint = abs(n.y) < 0.9 ? SIMD3<Float>(0, 1, 0) : SIMD3<Float>(1, 0, 0)
+    let t = simd_cross(helper, n).normalized
+    let b = simd_cross(t, n)
+    var m = simd_float4x4()
+    m.columns.0 = SIMD4<Float>(t, 0)
+    m.columns.1 = SIMD4<Float>(n, 0)
+    m.columns.2 = SIMD4<Float>(b, 0)
+    m.columns.3 = SIMD4<Float>(position, 1)
+    return m
+}

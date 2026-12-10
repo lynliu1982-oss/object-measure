@@ -1012,4 +1012,30 @@ final class ObjectMeasureTests: XCTestCase {
         ]
         XCTAssertNil(documentDimensions(worldCorners: corners))
     }
+
+    func testNormalizeDocumentCornersRotatesToTopLeft() {
+        // Vision 角点起点转了 90°（从右上开始绕圈）也要转正。
+        let rotated = [CGPoint(x: 350, y: 100), CGPoint(x: 350, y: 520),
+                       CGPoint(x: 50, y: 520), CGPoint(x: 50, y: 100)]
+        let normalized = normalizeDocumentCorners(rotated)
+        XCTAssertEqual(normalized[0], CGPoint(x: 50, y: 100))
+        XCTAssertEqual(normalized[1], CGPoint(x: 350, y: 100))
+        XCTAssertEqual(normalized[2], CGPoint(x: 350, y: 520))
+        XCTAssertEqual(normalized[3], CGPoint(x: 50, y: 520))
+    }
+
+    func testDocumentPlaneTransformNormalIsYAxis() {
+        // unprojectPoint(ontoPlane:) 认 Y 轴法线，法线必须在 Y 列。
+        let m = documentPlaneTransform(position: ArPoint(0, 0, -0.4), normal: ArPoint(0, 0, 1))
+        XCTAssertEqual(m.columns.1.x, 0, accuracy: 0.001)
+        XCTAssertEqual(m.columns.1.y, 0, accuracy: 0.001)
+        XCTAssertEqual(m.columns.1.z, 1, accuracy: 0.001)
+        let x = SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z)
+        let y = SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z)
+        let z = SIMD3<Float>(m.columns.2.x, m.columns.2.y, m.columns.2.z)
+        XCTAssertEqual(simd_dot(x, y), 0, accuracy: 0.001)
+        XCTAssertEqual(simd_dot(y, z), 0, accuracy: 0.001)
+        XCTAssertEqual(simd_length(x), 1, accuracy: 0.001)
+        XCTAssertEqual(simd_length(z), 1, accuracy: 0.001)
+    }
 }
