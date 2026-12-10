@@ -954,4 +954,62 @@ final class ObjectMeasureTests: XCTestCase {
         XCTAssertEqual(simd_cross(t, b).y, n.y, accuracy: 0.001)
         XCTAssertEqual(simd_cross(t, b).z, n.z, accuracy: 0.001)
     }
+
+    // MARK: 文档识别几何（构建 2）
+
+    func testDocumentQuadAreaAndValidity() {
+        let view = CGSize(width: 400, height: 800)
+        let a4 = [CGPoint(x: 50, y: 100), CGPoint(x: 350, y: 100),
+                  CGPoint(x: 350, y: 520), CGPoint(x: 50, y: 520)]
+        XCTAssertEqual(documentQuadArea(a4), 300 * 420, accuracy: 1)
+        XCTAssertTrue(isValidDocumentQuad(corners: a4, viewSize: view))
+        // 太小的框（占屏不到 3%）不认。
+        let tiny = [CGPoint(x: 190, y: 390), CGPoint(x: 210, y: 390),
+                    CGPoint(x: 210, y: 410), CGPoint(x: 190, y: 410)]
+        XCTAssertFalse(isValidDocumentQuad(corners: tiny, viewSize: view))
+        // 自交（蝴蝶结）不认。
+        let bowtie = [CGPoint(x: 50, y: 100), CGPoint(x: 350, y: 520),
+                      CGPoint(x: 350, y: 100), CGPoint(x: 50, y: 520)]
+        XCTAssertFalse(isValidDocumentQuad(corners: bowtie, viewSize: view))
+    }
+
+    func testSmoothDocumentCorners() {
+        let prev = [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0),
+                    CGPoint(x: 100, y: 100), CGPoint(x: 0, y: 100)]
+        let new = prev.map { CGPoint(x: $0.x + 10, y: $0.y) }
+        let smoothed = smoothDocumentCorners(previous: prev, new: new, alpha: 0.5)
+        XCTAssertEqual(smoothed[0].x, 5, accuracy: 0.001)
+        XCTAssertEqual(smoothed[1].x, 105, accuracy: 0.001)
+    }
+
+    func testBilinearQuadPoint() {
+        let quad = [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0),
+                    CGPoint(x: 100, y: 200), CGPoint(x: 0, y: 200)]
+        let center = bilinearQuadPoint(corners: quad, u: 0.5, v: 0.5)
+        XCTAssertEqual(center.x, 50, accuracy: 0.001)
+        XCTAssertEqual(center.y, 100, accuracy: 0.001)
+        let corner = bilinearQuadPoint(corners: quad, u: 0, v: 0)
+        XCTAssertEqual(corner.x, 0, accuracy: 0.001)
+        XCTAssertEqual(corner.y, 0, accuracy: 0.001)
+    }
+
+    func testDocumentDimensionsA4() {
+        // A4 平放在桌面：宽 21cm、高 29.7cm。
+        let corners: [ArPoint] = [
+            ArPoint(0, 0, 0), ArPoint(0.21, 0, 0),
+            ArPoint(0.21, 0, 0.297), ArPoint(0, 0, 0.297),
+        ]
+        let dims = documentDimensions(worldCorners: corners)
+        XCTAssertEqual(dims?.width ?? 0, 0.21, accuracy: 0.001)
+        XCTAssertEqual(dims?.height ?? 0, 0.297, accuracy: 0.001)
+    }
+
+    func testDocumentDimensionsRejectsSkewed() {
+        // 对边差一倍：投影飘了，不出数。
+        let corners: [ArPoint] = [
+            ArPoint(0, 0, 0), ArPoint(0.21, 0, 0),
+            ArPoint(0.42, 0, 0.297), ArPoint(0, 0, 0.297),
+        ]
+        XCTAssertNil(documentDimensions(worldCorners: corners))
+    }
 }

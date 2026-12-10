@@ -636,3 +636,73 @@ struct LabelOverlay: Identifiable, Equatable {
 }
 
 /// 屏幕上线段的虚线：每段两个投影端点（+ 待定段），coordinator 每帧填入，
+
+// MARK: - 文档识别几何（构建 2）
+//
+// 文档模块的纯几何：四边形面积/有效性、角点平滑、框内双线性取点、
+// 三维四角量长宽。找边框靠 Vision 文档分割（二维），量距离靠激光
+// 深度拟合纸面平面后把四角投上去——边框认得准，尺寸才有基础。
+
+/// 四边形面积（鞋带公式，点序左上、右上、右下、左下）。
+func documentQuadArea(_ corners: [CGPoint]) -> CGFloat {
+    guard corners.count == 4 else { return 0 }
+    var sum: CGFloat = 0
+    for i in 0..<4 {
+        let a = corners[i], b = corners[(i + 1) % 4]
+        sum += a.x * b.y - b.x * a.y
+    }
+    return abs(sum) / 2
+}
+
+/// 文档四边形是否合理：占屏 3%–95%、每条边至少 36pt、凸四边形
+/// （四个转弯同向）。太小/太大/自交的框多半是误认，丢掉。
+func isValidDocumentQuad(corners: [CGPoint], viewSize: CGSize) -> Bool {
+    guard corners.count == 4, viewSize.width > 0, viewSize.height > 0 else { return false }
+    let ratio = documentQuadArea(corners) / (viewSize.width * viewSize.height)
+    guard ratio >= 0.03, ratio <= 0.95 else { return false }
+    var sign: CGFloat = 0
+    for i in 0..<4 {
+        let a = corners[i], b = corners[(i + 1) % 4], c = corners[(i + 2) % 4]
+        guard hypot(b.x - a.x, b.y - a.y) >= 36 else { return false }
+        let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+        if sign == 0 { sign = cross }
+        guard cross * sign > 0 else { return false }
+    }
+    return true
+}
+
+/// 角点指数平滑：新角点权重 alpha，压住逐帧抖动又不明显滞后。
+func smoothDocumentCorners(previous: [CGPoint], new: [CGPoint], alpha: CGFloat) -> [CGPoint] {
+    guard previous.count == 4, new.count == 4 else { return new }
+    return zip(previous, new).map { p, n in
+        CGPoint(x: p.x + (n.x - p.x) * alpha, y: p.y + (n.y - p.y) * alpha)
+    }
+}
+
+/// 四边形内部双线性取点：u/v 0–1，(0,0)=左上、(1,1)=右下。
+func bilinearQuadPoint(corners: [CGPoint], u: CGFloat, v: CGFloat) -> CGPoint {
+    guard corners.count == 4 else { return .zero }
+    let top = CGPoint(
+        x: corners[0].x + (corners[1].x - corners[0].x) * u,
+        y: corners[0].y + (corners[1].y - corners[0].y) * u)
+    let bottom = CGPoint(
+        x: corners[3].x + (corners[2].x - corners[3].x) * u,
+        y: corners[3].y + (corners[2].y - corners[3].y) * u)
+    return CGPoint(x: top.x + (bottom.x - top.x) * v, y: top.y + (bottom.y - top.y) * v)
+}
+
+/// 三维四角量长宽：宽 = 上下两边平均，高 = 左右两边平均。
+/// 小于 3cm 或大于 3m、对边差超过 35%（投影飘了）返回 nil，不出数。
+func documentDimensions(worldCorners: [ArPoint]) -> (width: Float, height: Float)? {
+    guard worldCorners.count == 4 else { return nil }
+    func edge(_ a: ArPoint, _ b: ArPoint) -> Float { simd_length(a - b) }
+    let top = edge(worldCorners[0], worldCorners[1])
+    let bottom = edge(worldCorners[3], worldCorners[2])
+    let left = edge(worldCorners[0], worldCorners[3])
+    let right = edge(worldCorners[1], worldCorners[2])
+    guard min(top, bottom, left, right) >= 0.03, max(top, bottom, left, right) <= 3.0,
+          max(top, bottom) / min(top, bottom) <= 1.35,
+          max(left, right) / min(left, right) <= 1.35
+    else { return nil }
+    return ((top + bottom) / 2, (left + right) / 2)
+}

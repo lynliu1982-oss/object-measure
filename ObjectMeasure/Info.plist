@@ -23,7 +23,9 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>物体识别需要使用后置摄像头来锁定物体并测量尺寸。</string>
+	<string>物体识别需要使用后置摄像头来锁定物体、识别文档边框并测量尺寸。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>把校正好的文档扫描图存到相册。</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
